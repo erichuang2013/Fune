@@ -5,27 +5,29 @@
 
 /* ---- the music ---- */
 typedef struct { const char *name, *roman; uint8_t key[3]; } Chord;     /* key: root, third, fifth as key numbers */
-static const Chord CH[5] = {
+static const Chord CH[6] = {
     {"C",  "I",  {7, 11, 14}},     /* C4 E4 G4 */
     {"Dm", "ii", {9, 12, 16}},     /* D4 F4 A4 */
     {"F",  "IV", {0, 4, 7}},       /* F3 A3 C4 */
     {"G",  "V",  {2, 6, 9}},       /* G3 B3 D4 */
     {"Am", "vi", {4, 7, 11}},      /* A3 C4 E4 */
+    {"Em", "iii", {11, 14, 18}},   /* E4 G4 B4 */
 };
-static const uint8_t PROG[5][4] = {{0, 2, 3, 0}, {0, 3, 4, 2}, {0, 4, 2, 3}, {4, 2, 0, 3}, {1, 3, 0, 0}};
+static const uint8_t PROG[BC_PROGS][4] = {{0, 2, 3, 0}, {0, 3, 4, 2}, {0, 4, 2, 3}, {4, 2, 0, 3}, {1, 3, 0, 0},
+    {0, 4, 1, 3}, {2, 3, 5, 4}, {0, 5, 2, 3}, {0, 2, 4, 3}, {4, 3, 2, 3}};
 static const char *const NOTE[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
 static const uint8_t FINGER[3] = {1, 3, 5};
 
-typedef struct { const char *name; uint32_t uid; const char *preset; uint8_t level; } Sound;
+typedef struct { const char *name; uint32_t uid; const char *preset; uint8_t level, under; } Sound;   /* under: how far free play's and a piece's chords sit below */
 static const Sound SND[BC_SOUNDS] = {
-    {"電鋼琴", K_UID('e', 'p', 'n', 'o'), "Mellow", 92},
-    {"亮電鋼琴", K_UID('e', 'p', 'n', 'o'), "Bright", 94},
-    {"爵士風琴", K_UID('K', 'O', 'G', 'N'), "Jazz", 74},
-    {"教堂風琴", K_UID('K', 'O', 'G', 'N'), "Church", 70},
-    {"弦樂", K_UID('k', 'e', 'n', 's'), "Strings", 70},
-    {"柔和合成", K_UID('K', 'A', 'N', 'L'), "Soft Pad", 72},
-    {"玻璃鐘", K_UID('K', 'P', 'H', 'S'), "Glass", 76},
-    {"合成鍵盤", K_UID('K', 'A', 'N', 'L'), "Poly Keys", 80},
+    {"電鋼琴", K_UID('e', 'p', 'n', 'o'), "Mellow", 92, 18},
+    {"亮電鋼琴", K_UID('e', 'p', 'n', 'o'), "Bright", 94, 19},
+    {"爵士風琴", K_UID('K', 'O', 'G', 'N'), "Jazz", 74, 20},
+    {"教堂風琴", K_UID('K', 'O', 'G', 'N'), "Church", 70, 22},
+    {"弦樂", K_UID('k', 'e', 'n', 's'), "Strings", 70, 24},
+    {"柔和合成", K_UID('K', 'A', 'N', 'L'), "Soft Pad", 72, 24},
+    {"玻璃鐘", K_UID('K', 'P', 'H', 'S'), "Glass", 76, 20},
+    {"合成鍵盤", K_UID('K', 'A', 'N', 'L'), "Poly Keys", 80, 20},
 };
 
 static const Chord *chord_at(int prog, int bar) { return &CH[PROG[prog][bar & 3]]; }
@@ -35,10 +37,12 @@ const char *bc_chord_name(int prog, int bar) { return chord_at(prog, bar)->name;
 const char *bc_sound_name(int i) { return SND[i].name; }
 
 typedef struct { uint16_t t; uint8_t note, dur; } BcEv;       /* note: + 128 the tune's (it lights) */
-typedef struct { const char *name, *who; const BcEv *ev; uint16_t n, len, bpm; uint8_t beats, pickup, light; } BcSong;
+typedef struct { uint16_t t; const char *name; uint32_t keys; } BcHarm;   /* a chord from t on, and its keys on the bed */
+typedef struct { const char *name, *who; const BcEv *ev; const BcHarm *harm; uint16_t n, nharm, len, bpm; uint8_t beats, pickup, light; } BcSong;
 #include "bc_songs.h"
 const char *bc_song_name(int i) { return SONGS[i].name; }
 int bc_song_ticks(int i) { return SONGS[i].len; }
+const char *bc_song_chord(const BcApp *b) { return SONGS[b->song].harm[b->harm].name; }
 
 /* A bar as steps. Block: a chord at each hit. Roll: a note a beat (or two a beat), root third fifth third; a two-beat bar always
  * takes two a beat, or the fifth would never be heard. Free play's own chords are always blocks. */
@@ -114,7 +118,8 @@ static void rewind_all(BcApp *b)
     b->wrong = -1; b->misses = b->last_misses = 0; b->rounds = 0;
     b->audition_off = 0;
     b->count = 0; b->fhit = b->nhit = 0; b->fstate = b->nstate = b->bar_bad = b->bar_run = b->bars_good = b->last_good = b->feedback = 0;
-    b->pos = b->ev = 0;
+    b->pos = b->ev = 0; b->harm = 0;
+    if (b->click) { put_note(b, BC_TRK_CLICK, b->click, 0); b->click = 0; }
     b->dirty = 1;
 }
 static void feedback(BcApp *b, int f) { b->feedback = (uint8_t)f; b->fb_ms = b->last_ms; b->dirty = 1; }
@@ -157,7 +162,11 @@ static void strike(BcApp *b)             /* what this half beat starts */
     const int n = bc_steps(b);
     int s;
     if (following(b)) {
-        if (!(b->half & 1u)) put_note(b, BC_TRK_CLICK, b->half ? 4 : 5, 110);
+        if (!(b->half & 1u)) {
+            if (b->click) put_note(b, BC_TRK_CLICK, b->click, 0);
+            b->click = b->half ? 86 : 93; b->click_ms = b->last_ms;    /* D6, the bar's first A6: where a small speaker is loud */
+            put_note(b, BC_TRK_CLICK, b->click, 120);
+        }
         if (b->count) { b->dirty = 1; return; }
     }
     for (s = 0; s < n; s++)
@@ -174,10 +183,11 @@ static void song_step(BcApp *b)          /* what sounds at this place of the pie
     const BcSong *s = &SONGS[b->song];
     int i;
     for (i = 0; i < 16; i++) if (b->on[i].note) { if (b->on[i].off <= b->pos) ring_off(b, i); else if (b->on[i].light && b->on[i].dark <= b->pos) { b->on[i].light = 0; b->dirty = 1; } }
+    while (b->harm + 1 < s->nharm && s->harm[b->harm + 1].t <= b->pos) { b->harm++; b->dirty = 1; }
     while (b->ev < s->n && s->ev[b->ev].t <= b->pos) {
         const BcEv *e = &s->ev[b->ev++];
         const int tune = e->note >> 7, dark = e->t + (s->light && s->light < e->dur ? s->light : e->dur);
-        ring(b, tune ? BC_TRK_DEMO : BC_TRK_BACK, e->note & 127, tune ? 100 : 72, e->t + e->dur, dark, tune);
+        ring(b, tune ? BC_TRK_DEMO : BC_TRK_BACK, e->note & 127, tune ? s->light ? 76 : 96 : 72, e->t + e->dur, dark, tune);
     }
 }
 static void start(BcApp *b)
@@ -310,7 +320,7 @@ void bc_turn(BcApp *b, int enc, int d, uint32_t ms)
     switch (enc) {
     case BC_K1:
         if (song) { v = lim(b->song + one, 0, BC_SONGS - 1); restart = v != b->song; if (restart) song_pick(b, v); }
-        else { v = lim(b->prog + one, 0, 4); restart = v != b->prog; b->prog = (uint8_t)v; }
+        else { v = lim(b->prog + one, 0, BC_PROGS - 1); restart = v != b->prog; b->prog = (uint8_t)v; }
         break;
     case BC_K2: if (song) b->song_bpm = (uint16_t)lim(b->song_bpm + bpm, 40, 160); else b->bpm = (uint16_t)lim(b->bpm + bpm, 40, 160); break;
     case BC_K3: if (song) return; v = lim(b->beats + one, 2, 4); restart = v != b->beats; b->beats = (uint8_t)v; break;
@@ -330,7 +340,7 @@ void bc_turn(BcApp *b, int enc, int d, uint32_t ms)
         b->sound = (uint8_t)v; b->sound_dirty = 1;
         if (!b->playing) b->audition_off = ms + 60u;         /* a taste of it, once it is set (bc_tick) */
         break;
-    case BC_VOLUME: b->volume = (uint8_t)lim(b->volume + d * 5, 0, 100); b->sound_dirty = 1; break;
+    case BC_VOLUME: b->volume = (uint8_t)lim(b->volume + d * 5, 0, 100); b->sound_dirty = 1; b->vol_show = 1; b->vol_ms = ms; break;
     default: return;
     }
     if (restart) { player_off(b); if (b->playing) start(b); else rewind_all(b); }
@@ -345,6 +355,8 @@ void bc_tick(BcApp *b, uint32_t ms)
     if (b->wrong >= 0 && ms - b->wrong_ms > 1200u) { b->wrong = -1; b->dirty = 1; }
     if (b->good_ms && ms - b->good_ms > 700u) { b->good_ms = 0; b->dirty = 1; }
     if (b->feedback && ms - b->fb_ms > 700u) { b->feedback = 0; b->dirty = 1; }
+    if (b->click && ms - b->click_ms >= 45u) { put_note(b, BC_TRK_CLICK, b->click, 0); b->click = 0; }
+    if (b->vol_show && ms - b->vol_ms > 1200u) { b->vol_show = 0; b->dirty = 1; }
     if (b->audition_off && (int32_t)(ms - b->audition_off) >= 0) {
         if (b->demo) { demo_set(b, 0, 0); b->audition_off = 0; }
         else { demo_set(b, bc_chord_mask(b->prog, b->bar), 0); b->audition_off = ms + 700u; }
@@ -356,7 +368,7 @@ void bc_tick(BcApp *b, uint32_t ms)
             if (++b->pos % 12u == 0) b->dirty = 1;
             if (b->pos >= SONGS[b->song].len + 12u) {        /* (a beat of rest between) */
                 if (!b->once) song_pick(b, (b->song + 1) % BC_SONGS);
-                ring_all_off(b); b->pos = b->ev = 0; b->acc = 0;
+                ring_all_off(b); b->pos = b->ev = 0; b->harm = 0; b->acc = 0;
             }
             song_step(b);
         }
@@ -398,7 +410,7 @@ void bc_config_set(BcApp *b, const uint8_t *c)
     if (c[0] != 1) return;
     if (c[1] < BC_MODES) b->mode = c[1];
     if (c[2] < 2) b->style = c[2];
-    if (c[3] < 5) b->prog = c[3];
+    if (c[3] < BC_PROGS) b->prog = c[3];
     if (c[4] >= 2 && c[4] <= 4) b->beats = c[4];
     if (c[5] < 4) b->hits = c[5];
     if (c[6] < BC_SOUNDS) b->sound = c[6];
@@ -438,7 +450,7 @@ int bc_led_key(const BcApp *b, int key)
 {
     const uint32_t m = 1u << key, chord = bc_chord_mask(b->prog, b->bar);
     if (b->menu) return 0;
-    if (b->mode == BC_SONG) return (song_lit(b) | b->demo) & m ? BC_FULL : 0;
+    if (b->mode == BC_SONG) return (song_lit(b) | b->demo) & m ? BC_FULL : b->playing && (SONGS[b->song].harm[b->harm].keys & m) ? BC_DIM : 0;   /* the tune; its chord dimly */
     if (b->mode == BC_FREE) { const int p = bc_playable(b, key); return p == 2 ? BC_FULL : p ? BC_DIM : 0; }
     if (b->mode == BC_LISTEN) {
         if (b->demo & m) return BC_FULL;
@@ -463,38 +475,36 @@ int bc_led_button(const BcApp *b, int button)
 }
 
 /* ---- the sound on the tracks ---- */
+static int engine_of(uint32_t uid) { int e; for (e = 0; e < k_engine_count(); e++) if (k_engine_uid(e) == uid) return e; return -1; }
+static void put_sound(KApp *app, int t, uint32_t uid, const char *preset)
+{
+    const int e = engine_of(uid);
+    int n;
+    if (e < 0) return;
+    k_track_engine(app, t, e);
+    for (n = 0; n < k_factory_count(uid); n++) if (!strcmp(k_factory_name(uid, n), preset)) { k_factory_apply(app, t, n); break; }
+}
+static int fader(int v) { return v < 1 ? 1 : v > 100 ? 100 : v; }
+/* The faders: from 48 up two steps are a decibel. The knob (ALGORITHM) is the machine's part of the mode in hand: the chords shown
+ * while listening, free play's chords, a piece's chords, the metronome with the beat; 80 is as designed, 0 none. */
 void bc_apply_sound(BcApp *b, KApp *app)
 {
     const Sound *s = &SND[b->sound];
-    int e, n, t;
     static int8_t last = -1;
-    static uint8_t click;
-    int back;
+    int t, me = s->level, demo, back, click, off = (b->volume - 80) / 2;
     if (!b->sound_dirty) return;
     b->sound_dirty = 0;
-    if (!click) {                                            /* the metronome: a drum track: a bell for the bar, a clave for its other beats */
-        static const char *const KIT = "Percussion";
-        const uint32_t u = K_UID('D', 'R', 'U', 'M');
-        click = 1;
-        for (e = 0; e < k_engine_count(); e++) if (k_engine_uid(e) == u) break;
-        k_track_engine(app, BC_TRK_CLICK, e);
-        for (n = 0; n < k_factory_count(u); n++) if (!strcmp(k_factory_name(u, n), KIT)) k_factory_apply(app, BC_TRK_CLICK, n);
-        app->params[BC_TRK_CLICK][K_PAGE_MIXER][0] = 88;
-    }
-    if (last != b->sound) {
-        last = (int8_t)b->sound;
-        for (e = 0; e < k_engine_count(); e++) if (k_engine_uid(e) == s->uid) break;
-        if (e < k_engine_count())
-            for (t = 0; t < 3; t++) {
-                k_track_engine(app, t, e);
-                for (n = 0; n < k_factory_count(s->uid); n++)
-                    if (!strcmp(k_factory_name(s->uid, n), s->preset)) { k_factory_apply(app, t, n); break; }
-            }
-    }
-    app->params[BC_TRK_PLAYER][K_PAGE_MIXER][0] = s->level;
-    back = b->volume ? s->level - (100 - b->volume) / 4 : 0;
-    app->params[BC_TRK_DEMO][K_PAGE_MIXER][0] = (int16_t)back;   /* (the fader's curve is steep: 80 is a little under the player's) */
-    app->params[BC_TRK_BACK][K_PAGE_MIXER][0] = (int16_t)(back > 6 ? back - (b->mode == BC_SONG ? 8 : 6) : 0);
+    if (last < 0) put_sound(app, BC_TRK_CLICK, K_UID('K', 'L', 'O', 'F'), "Chip Lead");
+    if (last != b->sound) { last = (int8_t)b->sound; for (t = 0; t < 3; t++) put_sound(app, t, s->uid, s->preset); }
+    click = 100 + (b->volume < 80 ? off : 0);
+    if (b->mode == BC_FREE) { me += 6; demo = back = s->level - s->under + off; }                    /* the player well over the chords */
+    else if (b->mode == BC_SONG) { demo = s->level + 5; back = s->level - s->under + 5 + off; }       /* the tune well over its chords */
+    else { demo = s->level - 5 + off; back = demo; }
+    if (!b->volume) { back = 0; click = 0; if (b->mode != BC_SONG) demo = 0; }
+    app->params[BC_TRK_PLAYER][K_PAGE_MIXER][0] = (int16_t)fader(me);
+    app->params[BC_TRK_DEMO][K_PAGE_MIXER][0] = (int16_t)(demo ? fader(demo) : 0);
+    app->params[BC_TRK_BACK][K_PAGE_MIXER][0] = (int16_t)(back ? fader(back) : 0);
+    app->params[BC_TRK_CLICK][K_PAGE_MIXER][0] = (int16_t)(click ? fader(click) : 0);
 }
 
 /* ---- the picture ---- */
@@ -581,7 +591,7 @@ static void draw_keys(const BcApp *b, GCanvas *c, int x, int y, int h)
     }
     for (k = 0, w = 0; k < BC_KEYS; k++) {
         if (!is_black(k)) { w++; continue; }
-        g_fill(c, x + w * 14 - 5, y, 9, h * 58 / 100, b->wrong == k ? COL_BAD : bc_led_key(b, k) == BC_FULL ? COL_FULL : 0xFF18181Au);
+        g_fill(c, x + w * 14 - 5, y, 9, h * 58 / 100, b->wrong == k ? COL_BAD : bc_led_key(b, k) == BC_FULL ? COL_FULL : bc_led_key(b, k) ? COL_DIM : 0xFF18181Au);
     }
 }
 static void setting(GCanvas *c, int i, const char *label, const char *value)
@@ -603,6 +613,11 @@ static void draw_menu(const BcApp *b, GCanvas *c)
     }
     text(c, &BCF_XS, 120, 214, "轉 SELECT 選擇，按 HOME 確定", COL_TEXT, 0);
 }
+static void volume_text(const BcApp *b, char *t)
+{
+    char *o = add(t, following(b) ? "節拍器音量 " : b->mode == BC_FREE ? "伴奏音量 " : b->mode == BC_SONG ? "和弦音量 " : "示範音量 ");
+    num(o, b->volume);
+}
 static void draw_song(const BcApp *b, GCanvas *c)
 {
     const BcSong *s = &SONGS[b->song];
@@ -610,16 +625,18 @@ static void draw_song(const BcApp *b, GCanvas *c)
     const int at = b->pos >= s->len ? bars : in ? 1 : (b->pos - s->pickup) / bar + 1, beat = in ? s->beats - 1 : (b->pos - s->pickup) % bar / 12;
     char t[32], *o;
     int i;
-    text(c, &BCF_T, 8, 30, s->name, COL_TEXT, -1);
-    text(c, &BCF_S, 8, 62, s->who, COL_GREY, -1);
-    o = num(t, b->song + 1u); o = add(o, " / "); num(o, BC_SONGS); text(c, &BCF_S, 232, 62, t, COL_GREY, 1);
+    text(c, &BCF_T, 8, 24, s->name, COL_TEXT, -1);
+    text(c, &BCF_XS, 232, 32, s->who, COL_GREY, 1);
+    text(c, &BCF_K, 8, 54, bc_song_chord(b), COL_FULL, -1);
+    if (b->harm + 1 < s->nharm) { text(c, &BCF_XS, 232, 54, "下一個", COL_GREY, 1); text(c, &BCF_M, 232, 66, s->harm[b->harm + 1].name, COL_TEXT, 1); }
     o = add(t, "第 "); o = num(o, (unsigned)at); o = add(o, " / "); o = num(o, (unsigned)bars); add(o, " 小節");
-    text(c, &BCF_S, 8, 90, b->playing ? t : "按 PLAY 播放", b->playing ? COL_TEXT : COL_TEAL, -1);
-    for (i = 0; i < s->beats; i++) g_rrect(c, 232 - 11 * (s->beats - i) + 3, 96, 8, 8, 4, b->playing && i <= beat ? COL_TEAL : 0xFF484850u);
-    g_rrect(c, 8, 117, 224, 8, 4, COL_BOX);
-    if (b->pos) g_rrect(c, 8, 117, 8 + 216 * lim(b->pos, 0, s->len) / s->len, 8, 4, COL_TEAL);
+    if (b->vol_show) volume_text(b, t);
+    text(c, &BCF_S, 8, 99, b->playing || b->vol_show ? t : "按 PLAY 播放", b->playing && !b->vol_show ? COL_TEXT : COL_TEAL, -1);
+    for (i = 0; i < s->beats; i++) g_rrect(c, 232 - 11 * (s->beats - i) + 3, 106, 8, 8, 4, b->playing && i <= beat ? COL_TEAL : 0xFF484850u);
+    g_rrect(c, 8, 125, 224, 7, 3, COL_BOX);
+    if (b->pos) g_rrect(c, 8, 125, 8 + 216 * lim(b->pos, 0, s->len) / s->len, 7, 3, COL_TEAL);
     draw_keys(b, c, 8, 139, 46);
-    text(c, &BCF_XS, 120, 189, "燈號跟著旋律亮", COL_GREY, 0);
+    text(c, &BCF_XS, 120, 189, "深色＝旋律　淺色＝和弦", COL_GREY, 0);
     num(t, b->song + 1u); setting(c, 0, "歌曲", t);
     num(t, b->song_bpm); setting(c, 1, "速度", t);
     o = num(t, s->beats); add(o, " 拍"); setting(c, 2, "拍數", t);
@@ -661,7 +678,8 @@ void bc_draw(const BcApp *b, GCanvas *c, uint32_t ms)
     text(c, &BCF_XS, 232, 28, "下一個", COL_GREY, 1);
     text(c, &BCF_M, 232, 41, nx->name, COL_TEXT, 1);
     /* what to do */
-    if (b->mode == BC_LISTEN) text(c, &BCF_S, 8, 86, b->playing ? "請看燈號，聽和弦" : "按 PLAY 開始聽", COL_TEAL, -1);
+    if (b->vol_show) { volume_text(b, t); text(c, &BCF_S, 8, 86, t, COL_TEAL, -1); }
+    else if (b->mode == BC_LISTEN) text(c, &BCF_S, 8, 86, b->playing ? "請看燈號，聽和弦" : "按 PLAY 開始聽", COL_TEAL, -1);
     else if (b->mode == BC_FREE) text(c, &BCF_S, 8, 86, b->playing ? "亮的鍵都能彈" : "按 PLAY 開始伴奏", COL_TEAL, -1);
     else if (b->wrong >= 0) { o = add(t, "不是 "); o = add(o, note_name(b->wrong)); add(o, "，看亮的鍵"); text(c, &BCF_S, 8, 86, t, COL_BAD, -1); }
     else if (run && b->feedback) text(c, &BCF_S, 8, 86, FB[b->feedback], FBC[b->feedback], -1);

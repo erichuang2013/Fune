@@ -17,10 +17,11 @@ enum { BC_K1, BC_K2, BC_K3, BC_K4, BC_SOUND, BC_VOLUME, BC_SELECT, BC_ENC_OTHER 
 #define BC_SOUNDS 8
 #define BC_SONGS 6
 #define BC_CFG_BYTES 16
+#define BC_PROGS 10
 #define BC_TRK_PLAYER 0      /* the player's own notes: MIDI channel 1 */
 #define BC_TRK_DEMO 1        /* the machine's chords, a piece's tune: MIDI channel 2 */
-#define BC_TRK_BACK 2        /* its bass, a piece's left hand: MIDI channel 3 */
-#define BC_TRK_CLICK 3       /* the metronome (a drum track: the note is the lane): not sent */
+#define BC_TRK_BACK 2        /* its bass, a piece's chords and left hand: MIDI channel 3 */
+#define BC_TRK_CLICK 3       /* the metronome: not sent */
 typedef struct { uint8_t track, note, vel; } BcNote;   /* vel 0: off */
 typedef struct {
     uint8_t mode, style, prog, beats, hits, sound, volume;   /* hits: 0 once a bar, 1 twice, 2 every beat, 3 a rhythm */
@@ -37,6 +38,7 @@ typedef struct {
     uint32_t fhit, nhit; uint8_t fstate, nstate, bar_bad, bar_run, bars_good, last_good, feedback; uint32_t fb_ms;
     uint16_t song_bpm, pos, ev;           /* a piece: its tempo, the place in 1/12 beats, the next event */
     struct { uint8_t note, track, light; uint16_t off, dark; } on[16];
+    uint8_t click, harm, vol_show; uint32_t click_ms, vol_ms;    /* the click sounding; the piece's chord in hand; the level just turned */
     uint32_t lit_was;
     uint32_t good_ms;
     int battery, charging;
@@ -64,5 +66,6 @@ const char *bc_chord_name(int prog, int bar);
 const char *bc_sound_name(int i);
 const char *bc_song_name(int i);
 int bc_song_ticks(int i);
+const char *bc_song_chord(const BcApp *b);    /* the piece's chord in hand */
 int bc_playable(const BcApp *b, int key);     /* free play: 2 a chord note, 1 the scale's, 0 silent */
 #endif

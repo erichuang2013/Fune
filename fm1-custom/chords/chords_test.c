@@ -9,7 +9,7 @@ void fm1_official_plugins(void);
 static int fails, checks, clicks;
 #define OK(x) do { checks++; if (!(x)) { fails++; printf("FAIL %d: %s\n", __LINE__, #x); } } while (0)
 static int on[4][128];
-static void drain(BcApp *b) { BcNote n; while (bc_take_note(b, &n)) { if (n.vel) on[n.track][n.note]++; else on[n.track][n.note]--; if (n.track == BC_TRK_CLICK) { on[3][n.note] = 0; clicks++; continue; } OK(on[n.track][n.note] >= 0 && on[n.track][n.note] <= 1); } }
+static void drain(BcApp *b) { BcNote n; while (bc_take_note(b, &n)) { if (n.vel) on[n.track][n.note]++; else on[n.track][n.note]--; if (n.track == BC_TRK_CLICK) { clicks += n.vel > 0; } OK(on[n.track][n.note] >= 0 && on[n.track][n.note] <= 1); } }
 static int count(int t) { int i, c = 0; for (i = 0; i < 128; i++) c += on[t][i]; return c; }
 static void mode(BcApp *b, int m) { int i; bc_button(b, BC_BTN_HOME, 1); for (i = 0; i < 4; i++) bc_turn(b, BC_SELECT, -1, 1); for (i = 0; i < m; i++) bc_turn(b, BC_SELECT, 1, 1); bc_button(b, BC_BTN_HOME, 1); OK(b->mode == m && !b->menu && !b->playing); }
 static uint8_t fl[4096]; static int erases, cut = -1;
@@ -36,25 +36,25 @@ static int play_beat(BcApp *b, int prog, int style, int beats, int hits, int bpm
         if (b->rounds) last = b->last_good;
     }
     for (k = 0; k < 27; k++) bc_key(b, k, 0, t);
-    bc_button(b, BC_BTN_PLAY, t); drain(b); OK(count(0) == 0 && count(1) == 0 && count(2) == 0);
+    bc_button(b, BC_BTN_PLAY, t); drain(b); OK(count(0) == 0 && count(1) == 0 && count(2) == 0 && count(3) == 0);
     return last;
 }
 static void reset(BcApp *b) { memset(on, 0, sizeof on); bc_init(b); }
 int main(void)
 {
-    static const char *const WANT[5][4] = {{"C","F","G","C"},{"C","G","Am","F"},{"C","Am","F","G"},{"Am","F","C","G"},{"Dm","G","C","C"}};
-    static const int PCS[5][3] = {{0,4,7},{2,5,9},{5,9,0},{7,11,2},{9,0,4}}; static const char *const NM[5] = {"C","Dm","F","G","Am"};
+    static const char *const WANT[BC_PROGS][4] = {{"C","F","G","C"},{"C","G","Am","F"},{"C","Am","F","G"},{"Am","F","C","G"},{"Dm","G","C","C"},{"C","Am","Dm","G"},{"F","G","Em","Am"},{"C","Em","F","G"},{"C","F","Am","G"},{"Am","G","F","G"}};
+    static const int PCS[6][3] = {{0,4,7},{2,5,9},{5,9,0},{7,11,2},{9,0,4},{4,7,11}}; static const char *const NM[6] = {"C","Dm","F","G","Am","Em"};
     static KApp app; BcApp b; int p, i, j, k; uint32_t ms;
     /* chords: right notes, white keys, root lowest */
-    for (p = 0; p < 5; p++) for (i = 0; i < 4; i++) {
+    for (p = 0; p < BC_PROGS; p++) for (i = 0; i < 4; i++) {
         const uint32_t m = bc_chord_mask(p, i); int n = 0;
         OK(!strcmp(bc_chord_name(p, i), WANT[p][i]));
-        for (j = 0; j < 5; j++) if (!strcmp(NM[j], WANT[p][i])) break;
+        for (j = 0; j < 6; j++) if (!strcmp(NM[j], WANT[p][i])) break;
         for (k = 0; k < 27; k++) if (m >> k & 1) { OK((53 + k) % 12 == PCS[j][n]); n++; }
         OK(n == 3);
     }
     /* listening: every progression, style, beats and count; bar length, strikes, all let go at the stop */
-    for (p = 0; p < 5; p++) for (i = 0; i < 2; i++) for (j = 2; j <= 4; j++) for (k = 0; k < 4; k++) {
+    for (p = 0; p < BC_PROGS; p++) for (i = 0; i < 2; i++) for (j = 2; j <= 4; j++) for (k = 0; k < 4; k++) {
         int strikes = 0, f; uint32_t was = 0; uint8_t rounds;
         if (i == BC_ROLL && k >= 2) continue;
         reset(&b); b.prog = p; b.style = i; b.beats = j; b.hits = k; b.bpm = 120;
@@ -76,7 +76,7 @@ int main(void)
     }
     /* practice, block: the lit keys right on; unlit silent; counted */
     reset(&b); mode(&b, BC_PRACTICE);
-    for (p = 0; p < 5; p++) for (k = 0; k < 4; k++) {
+    for (p = 0; p < BC_PROGS; p++) for (k = 0; k < 4; k++) {
         int bar, s; b.style = BC_BLOCK; b.hits = k; b.prog = p; bc_button(&b, BC_BTN_PLAY, 0); drain(&b);
         for (bar = 0; bar < 4; bar++) for (s = 0; s < bc_steps(&b); s++) {
             const uint32_t m = bc_chord_mask(p, bar); int f, bad = -1;
@@ -108,10 +108,10 @@ int main(void)
     OK(b.rounds == 1 && b.last_misses == 0);
     /* a key held through a mode change is let go; knobs stay in range */
     bc_key(&b, 7, 1, 1); bc_button(&b, BC_BTN_HOME, 2); drain(&b); OK(count(0) == 0); bc_button(&b, BC_BTN_HOME, 2); bc_key(&b, 7, 0, 3); drain(&b); OK(count(0) == 0);
-    for (i = 0; i < 200; i++) for (k = 0; k < 6; k++) { bc_turn(&b, k, i < 100 ? 1 : -1, 0); drain(&b); OK(b.prog < 5 && b.bpm >= 40 && b.bpm <= 160 && b.beats >= 2 && b.beats <= 4 && b.hits < 4 && b.sound < BC_SOUNDS && b.volume <= 100); }
+    for (i = 0; i < 200; i++) for (k = 0; k < 6; k++) { bc_turn(&b, k, i < 100 ? 1 : -1, 0); drain(&b); OK(b.prog < BC_PROGS && b.bpm >= 40 && b.bpm <= 160 && b.beats >= 2 && b.beats <= 4 && b.hits < 4 && b.sound < BC_SOUNDS && b.volume <= 100); }
     /* with the beat: a true player gets every bar, a late or early one none, a gap costs its bars; clicks each beat */
     reset(&b); b.mode = BC_PRACTICE;
-    for (p = 0; p < 5; p++) for (i = 0; i < 2; i++) for (j = 2; j <= 4; j++) for (k = 0; k < 4; k++) {
+    for (p = 0; p < BC_PROGS; p++) for (i = 0; i < 2; i++) for (j = 2; j <= 4; j++) for (k = 0; k < 4; k++) {
         if (i == BC_ROLL && k >= 2) continue;
         clicks = 0; OK(play_beat(&b, p, i, j, k, 80, 0, 0) == 4); OK(clicks == 5 * j + 1);
         OK(play_beat(&b, p, i, j, k, 80, 100, 0) == 4); OK(play_beat(&b, p, i, j, k, 80, -100, 0) == 4 - 0);
@@ -120,7 +120,7 @@ int main(void)
     OK(play_beat(&b, 0, BC_BLOCK, 4, 0, 80, 300, 0) == 0); OK(play_beat(&b, 0, BC_BLOCK, 4, 0, 80, -300, 0) == 0);
     OK(play_beat(&b, 0, BC_BLOCK, 4, 0, 80, 0, 4) == 3); OK(play_beat(&b, 0, BC_BLOCK, 4, 2, 80, 0, 100) == 3); OK(play_beat(&b, 0, BC_BLOCK, 4, 0, 80, 0, 1) == 0);
     /* free play: chord notes full, the scale dim, the rest dark and silent; the chords go round by themselves */
-    for (p = 0; p < 5; p++) for (i = 0; i < 2; i++) {
+    for (p = 0; p < BC_PROGS; p++) for (i = 0; i < 2; i++) {
         reset(&b); mode(&b, BC_FREE); b.prog = p; b.bpm = 120; if (i) bc_button(&b, BC_BTN_EDIT, 1); OK(b.seven == i);
         bc_tick(&b, 1000); bc_button(&b, BC_BTN_PLAY, 1000);
         for (ms = 1000; ms < 9000; ms += 50) {
@@ -136,22 +136,23 @@ int main(void)
     /* the pieces: to the end, on to the next, every note let go, the bed silent, only the tune lit */
     reset(&b); mode(&b, BC_SONG);
     for (i = 0; i < BC_SONGS; i++) {
-        uint32_t t0 = 1000, len = (uint32_t)(bc_song_ticks(i) * 5000. / b.song_bpm); int most = 0, everlit = 0, struck = 0, f;
+        uint32_t t0 = 1000, len = (uint32_t)(bc_song_ticks(i) * 5000. / b.song_bpm); const char *was = 0; int changes = 0; int most = 0, everlit = 0, struck = 0, f;
         OK(b.song == i); bc_tick(&b, t0); bc_button(&b, BC_BTN_PLAY, t0);
         for (ms = t0; ms < t0 + len; ms += 5) { BcNote n; int c; bc_tick(&b, ms); while (bc_take_note(&b, &n)) { on[n.track][n.note] += n.vel ? 1 : -1; struck += n.vel > 0; OK(on[n.track][n.note] == 0 || on[n.track][n.note] == 1); }
-            c = count(1) + count(2); if (c > most) most = c; for (f = 0; f < 27; f++) everlit += bc_led_key(&b, f) == BC_FULL; if (!count(1)) for (f = 0; f < 27; f++) OK(!bc_led_key(&b, f)); }
-        OK(most <= 9 && most >= 2 && everlit > 50); bc_key(&b, 7, 1, ms); drain(&b); OK(!count(0)); bc_key(&b, 7, 0, ms);
+            c = count(1) + count(2); if (c > most) most = c; for (f = 0; f < 27; f++) everlit += bc_led_key(&b, f) == BC_FULL; if (!count(1)) for (f = 0; f < 27; f++) OK(bc_led_key(&b, f) != BC_FULL);
+            {   int dim = 0; for (f = 0; f < 27; f++) dim += bc_led_key(&b, f) == BC_DIM; OK(dim <= 3); if (bc_song_chord(&b) != was) { was = bc_song_chord(&b); changes++; } } }
+        OK(most <= 10 && most >= 2 && everlit > 50 && changes >= 8); bc_key(&b, 7, 1, ms); drain(&b); OK(!count(0)); bc_key(&b, 7, 0, ms);
         for (; ms < t0 + len + 60000 / b.song_bpm + 30 && b.song == i; ms += 5) { bc_tick(&b, ms); if (b.song == i) drain(&b); }
-        OK(b.song == (i + 1) % BC_SONGS); bc_button(&b, BC_BTN_PLAY, ms); drain(&b); OK(!count(1) && !count(2)); printf("%s: %d notes, at most %d at once\n", bc_song_name(i), struck, most);
+        OK(b.song == (i + 1) % BC_SONGS); bc_button(&b, BC_BTN_PLAY, ms); drain(&b); OK(!count(1) && !count(2)); printf("%s: %d notes, at most %d at once, %d chord changes\n", bc_song_name(i), struck, most, changes);
     }
     bc_turn(&b, BC_K4, 1, 0); OK(b.once); bc_tick(&b, 1000); bc_button(&b, BC_BTN_PLAY, 1000); for (ms = 1000; ms < 60000; ms += 20) { bc_tick(&b, ms); drain(&b); } OK(b.song == 0); bc_button(&b, BC_BTN_PLAY, ms); drain(&b);
     /* any button and knob in any order: nothing hangs, nothing leaves its range */
     {   uint32_t r = 1; reset(&b); ms = 1000;
         for (i = 0; i < 400000; i++) { r = r * 1664525u + 1013904223u; k = r >> 8 & 255; ms += r >> 27; bc_tick(&b, ms);
             if (k < 3) bc_button(&b, k, ms); else if (k < 10) bc_turn(&b, k - 3, (r >> 16 & 1) ? 1 : -1, ms); else if (k < 120) bc_key(&b, (r >> 17) % 27, r >> 16 & 1, ms);
-            drain(&b); OK(b.bar < 4 && b.mode < 4 && b.song < 6 && b.step < 8 && b.prog < 5); if (!(i & 63)) for (j = 0; j < 27; j++) (void)bc_led_key(&b, j); }
+            drain(&b); OK(b.bar < 4 && b.mode < 4 && b.song < 6 && b.step < 8 && b.prog < BC_PROGS); if (!(i & 63)) for (j = 0; j < 27; j++) (void)bc_led_key(&b, j); }
         for (j = 0; j < 27; j++) bc_key(&b, j, 0, ms);
-        if (b.menu) bc_button(&b, BC_BTN_HOME, ms); if (b.playing) bc_button(&b, BC_BTN_PLAY, ms); b.audition_off = 0; drain(&b); bc_button(&b, BC_BTN_HOME, ms); drain(&b); OK(!count(0) && !count(1) && !count(2)); }
+        if (b.menu) bc_button(&b, BC_BTN_HOME, ms); if (b.playing) bc_button(&b, BC_BTN_PLAY, ms); b.audition_off = 0; drain(&b); bc_button(&b, BC_BTN_HOME, ms); drain(&b); OK(!count(0) && !count(1) && !count(2) && !count(3)); }
     /* what is remembered; the flash log */
     {   uint8_t c1[16], c2[16]; BcApp d; const BcStoreOps ops = {f_read, f_erase, f_prog};
         reset(&b); b.mode = 3; b.style = 0; b.prog = 4; b.beats = 3; b.hits = 3; b.sound = 5; b.volume = 35; b.follow = 1; b.seven = 1; b.song = 2; b.once = 1; b.bpm = 133;
