@@ -72,7 +72,10 @@ cc() { run pi32v2/bin/clang -target pi32v2 "$@"; }
 "$PY" tools/gen_icons.py "$OUT/gen/ui_icons.h" >/dev/null
 "$PY" third_party/pendel-dsp/gen_tables.py "$OUT/gen/pd_tables.h" --fs 44100 >/dev/null
 
-if [ -n "$BC_CHORDS" ]; then "$PY" fm1-custom/chords/gen_font.py fm1-custom/chords/chords.c "$OUT/gen/bc_font.h"; fi
+if [ -n "$BC_CHORDS" ]; then
+    "$PY" fm1-custom/chords/gen_songs.py "$OUT/gen/bc_songs.h" >/dev/null
+    "$PY" fm1-custom/chords/gen_font.py fm1-custom/chords/chords.c "$OUT/gen/bc_font.h" "$OUT/gen/bc_songs.h"
+fi
 
 # 2. the update loader (the BSP's, unchanged): RAM image -> ota.bin
 CFLAGS="-Os -ffunction-sections -fno-builtin -Wall -Wno-unused-function"

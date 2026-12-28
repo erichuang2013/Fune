@@ -708,6 +708,30 @@ static uint8_t input_seen;                  /* something changed since the scree
 #include "fm1_store.c"                          /* SAVE's songs and presets in flash (A/B sector pairs), ported from Felucca */
 void fm1_official_plugins(void);             /* fm1_official.c */
 #include "fm1_plugins.c"                        /* outside plugins: images in flash, run in place (kreisel_plugin_image.h) */
+#ifdef BC_CHORDS
+/* The practice's settings: the last sector of the outside plugins' region (0xDF000), and only if it is blank or already ours
+ * (bc_store.h). Fune's songs, presets and settings ([0xEA000, 0xFC000)) are not touched. */
+#include "bc_store.h"
+#define BC_SECTOR (PL_LEN - 0x1000u)
+_Static_assert(PL_LO + BC_SECTOR == 0xDF000u, "the settings' sector: inside the plugins' region, its last");
+static uint8_t bc_saved[BC_CFG];
+static int bc_save_rc;
+static int bcf_read(uint32_t off, void *p, uint32_t n) { uint32_t f = irq_save(); int rc = FL_FAR(fl_read_ram)(PL_LO + BC_SECTOR + off, p, n); irq_restore(f); return rc; }
+static int bcf_erase(void) { return pl_erase(BC_SECTOR); }
+static int bcf_prog(uint32_t off, const void *p, uint32_t n) { return pl_prog(BC_SECTOR + off, p, n); }
+static const BcStoreOps BC_OPS = {bcf_read, bcf_erase, bcf_prog};
+static void bc_remember(uint32_t now)           /* written once nothing has moved, sounded or been held for two seconds */
+{
+    static uint8_t seen[BC_CFG];
+    static uint32_t since;
+    uint8_t c[BC_CFG];
+    bc_config_get(&bc, c);
+    if (memcmp(c, seen, BC_CFG) || bc.playing || bc.held || bc.menu || bc.demo) { memcpy(seen, c, BC_CFG); since = now; return; }
+    if (!flash_ok || bc_save_rc || now - since < 2000u || !memcmp(c, bc_saved, BC_CFG)) return;
+    bc_save_rc = bcs_save(&BC_OPS, c);          /* (a failure: not tried again before the next start) */
+    memcpy(bc_saved, c, BC_CFG);
+}
+#endif
 
 /* the main loop: every packet that came in (USB or TRS) to the core; any channel */
 static void act(KActionType t, int a, int b, uint32_t now);
@@ -798,7 +822,7 @@ static void rec_hold(uint32_t now)
 static void enc_event(uint32_t e, int32_t s, uint32_t now)
 {
 #ifdef BC_CHORDS
-    bc_turn(&bc, e == ME_K1 ? BC_K1 : e == ME_K2 ? BC_K2 : e == ME_K3 ? BC_K3 : e == ME_K4 ? BC_K4 : e == ME_PRESETS ? BC_SOUND : e == ME_ALGO ? BC_VOLUME : BC_ENC_OTHER, s, now);
+    bc_turn(&bc, e == ME_K1 ? BC_K1 : e == ME_K2 ? BC_K2 : e == ME_K3 ? BC_K3 : e == ME_K4 ? BC_K4 : e == ME_PRESETS ? BC_SOUND : e == ME_ALGO ? BC_VOLUME : e == ME_SELECT ? BC_SELECT : BC_ENC_OTHER, s, now);
     last_input_ms = now;
     return;
 #endif
@@ -1330,7 +1354,10 @@ static void app_main(void)
     fm1_official_plugins();                      /* the built-in official ones, ahead of the installed (fm1_official.c) */
 #endif
 #ifdef BC_CHORDS
-    bc_init(&bc);                               /* (no song, no settings, no plugins from the flash: nothing of Fune's there is read or written) */
+    bc_init(&bc);
+    if (flash_ok && !home_held) { uint8_t cfg[BC_CFG]; if (bcs_load(&BC_OPS, cfg) == 0) bc_config_set(&bc, cfg); }   /* (HOME held: as new) */
+    bc_config_get(&bc, bc_saved);
+                                /* (no song, no settings, no plugins of Fune's: nothing of them in the flash is read or written) */
     bc_apply_sound(&bc, &app);
     (void)home_held; (void)pl_boot; (void)ks_boot; (void)ks_boot_late;
 #else
@@ -1413,6 +1440,7 @@ static void app_main(void)
         bc_apply_sound(&bc, &app);
         bc.battery = app.battery; bc.charging = app.charging;
         if (bc.dirty) input_seen = 1;
+        bc_remember(now);
 #endif
 #if KREISEL_FM1_AUDIO
         if (audio_enabled && audio_on) {
@@ -1433,7 +1461,7 @@ static void app_main(void)
                 uint32_t k, n = 0;
                 while (n < 64u && bc_take_note(&bc, &out[n])) { k_audio_note(&audio, out[n].track, out[n].note, out[n].vel, out[n].vel > 0); n++; }
                 fm1_irq_unmask(FM1_IRQ_ALNK0);
-                for (k = 0; k < n; k++) k_io_note_out(out[k].track, out[k].note, out[k].vel);
+                for (k = 0; k < n; k++) if (out[k].track != BC_TRK_CLICK) k_io_note_out(out[k].track, out[k].note, out[k].vel);
                 fm1_irq_mask(FM1_IRQ_ALNK0); }
 #endif
             playhead = audio.current_step;
@@ -1461,7 +1489,7 @@ static void app_main(void)
                 if (!ne.vel) k_audio_note(&audio, ne.track, ne.note, 0, 0);
 #ifdef BC_CHORDS
             {   BcNote n;
-                while (bc_take_note(&bc, &n)) { if (!n.vel) k_audio_note(&audio, n.track, n.note, 0, 0); k_io_note_out(n.track, n.note, n.vel); } }
+                while (bc_take_note(&bc, &n)) { if (!n.vel) k_audio_note(&audio, n.track, n.note, 0, 0); if (n.track != BC_TRK_CLICK) k_io_note_out(n.track, n.note, n.vel); } }
 #endif
         }
 #endif
@@ -1484,7 +1512,7 @@ static void app_main(void)
 #endif
 #ifdef BC_CHORDS
         {   const uint32_t due = bc_due(&bc);     /* a note is about to come: the picture waits, not the note */
-            if (due < 30u) continue; }
+            if (due < 45u) continue; }
 #endif
         if (input_seen || app.playing || now - last_draw >= (slow_anim ? 100u : 250u)) {   /* (slow_anim: the row in hand breathing) */
             input_seen = 0;
