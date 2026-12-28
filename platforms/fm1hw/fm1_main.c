@@ -657,6 +657,10 @@ static void keymap_init(void)
 }
 
 static KApp app;
+#ifdef BC_CHORDS                                /* the chord practice (fm1-custom/chords) in place of Fune's own pages */
+#include "chords.h"
+static BcApp bc;
+#endif
 static uint32_t notes_down;                 /* the keys last sent as down (bit n = note key n) */
 #ifndef FM1_BOARD_SMK37
 #define VEL_READS 2u                            /* driven readings of a key before its note goes (~4.4 ms after the press) */
@@ -734,6 +738,9 @@ static void midi_service(void)
 #ifdef KREISEL_FM1_USB_HOST
         if (usb_host_active()) host_events++;
 #endif
+#ifdef BC_CHORDS
+        if ((st & 0xF0u) != 0x80u && (st & 0xF0u) != 0x90u) continue;   /* (notes only: no transport, no pages) */
+#endif
         /* a packet's message, through the input layer (kreisel_io.c, its FM-1 table: notes, the clock, CC 100 a page, CC 102 play) */
         k_io_midi(&app, (int)src, msg, st >= 0xF8u ? 1 : (st & 0xF0u) == 0xC0u || (st & 0xF0u) == 0xD0u ? 2 : 3, at_ms);
         input_seen = 1;
@@ -746,6 +753,14 @@ static uint8_t rec_home;   /* REC went down with HOME held (1; 2 once held long:
 static uint32_t rec_ms;    /* when that REC went down */
 static void act(KActionType t, int a, int b, uint32_t now)
 {
+#ifdef BC_CHORDS
+    if (t == K_ACT_KEY) {                       /* a: the core's key id; back to the bed's own order (0 = F3) */
+        uint32_t i;
+        for (i = 0; i < NNOTE; i++) if (key_id[i] == a) { bc_key(&bc, (int)i, b & 1, now); break; }
+        last_input_ms = now;
+        return;
+    }
+#endif
     k_dispatch(&app, (KAction){t, a, b, now});
     input_seen = 1;
     if (t != K_ACT_MASTER_DELTA) last_input_ms = now;   /* (the pot's drift is no input) */
@@ -754,6 +769,11 @@ static void act(KActionType t, int a, int b, uint32_t now)
 /* a panel button going down / up and an encoder turning, as the core hears them (poll_input and the USB console both) */
 static void btn_event(uint32_t i, int down, uint32_t now)
 {
+#ifdef BC_CHORDS
+    if (down) bc_button(&bc, i == MB_PLAY ? BC_BTN_PLAY : i == MB_HOME ? BC_BTN_HOME : i == MB_EDIT ? BC_BTN_EDIT : BC_BTN_OTHER, now);
+    last_input_ms = now;
+    return;
+#endif
     int g = BTN_GROUP[i];
     if (down) {
         if (g >= 0) act(K_ACT_PAGE_GROUP_DOWN, g, 0, now);
@@ -777,6 +797,11 @@ static void rec_hold(uint32_t now)
 /* one detent = one step, clockwise +; the mapping of the SDL panel (panel_wheel); K1..K4 as detents, the core sets their speed */
 static void enc_event(uint32_t e, int32_t s, uint32_t now)
 {
+#ifdef BC_CHORDS
+    bc_turn(&bc, e == ME_K1 ? BC_K1 : e == ME_K2 ? BC_K2 : e == ME_K3 ? BC_K3 : e == ME_K4 ? BC_K4 : e == ME_PRESETS ? BC_SOUND : e == ME_ALGO ? BC_VOLUME : BC_ENC_OTHER, s, now);
+    last_input_ms = now;
+    return;
+#endif
     if (e == ME_SELECT) act(K_ACT_SELECT_DELTA, s, 0, now);         /* SELECT: the cursor (clockwise: down, the next row); HOME held: the track */
     else if (e == ME_PRESETS) act(K_ACT_SOUND_DELTA, s, 0, now);    /* PRESETS: the user presets */
     else if (e == ME_ALGO) act(K_ACT_TYPE_DELTA, s, 0, now);        /* ALGORITHM: the engine, or the effect in hand on FX */
@@ -1035,6 +1060,14 @@ static void leds_update(uint32_t now)
         else if (k_key_scale(&app, id))   /* SCL's QNT on: the scale's keys dim, its root brighter (2026-11-21) */
             aim[14u + i] = (uint8_t)(k_key_scale(&app, id) == 2 ? LV_FULL / 3u : LV_FULL / 8u);
     }
+#ifdef BC_CHORDS
+    for (i = 0; i < 41u; i++) aim[i] = 0;
+    for (i = 0; i < 14u; i++) aim[i] = btn_down & (1u << i) ? LV_FULL : 0;
+    aim[MB_PLAY] = (uint8_t)bc_led_button(&bc, BC_BTN_PLAY);
+    aim[MB_HOME] = (uint8_t)bc_led_button(&bc, BC_BTN_HOME);
+    aim[MB_EDIT] = (uint8_t)bc_led_button(&bc, BC_BTN_EDIT);
+    for (i = 0; i < NNOTE; i++) aim[14u + i] = (uint8_t)bc_led_key(&bc, (int)i);
+#endif
     if (wave_on) {   /* the power-on wave over whatever else is lit */
         if (!wave_t0) wave_t0 = now ? now : 1u;
         if (now - wave_t0 >= 4u * LV_WAVE_GAP_MS + LV_WAVE_RISE_MS + LV_WAVE_FADE_MS) wave_on = 0;
@@ -1296,12 +1329,18 @@ static void app_main(void)
 #ifndef FM1_BOARD_SMK37
     fm1_official_plugins();                      /* the built-in official ones, ahead of the installed (fm1_official.c) */
 #endif
+#ifdef BC_CHORDS
+    bc_init(&bc);                               /* (no song, no settings, no plugins from the flash: nothing of Fune's there is read or written) */
+    bc_apply_sound(&bc, &app);
+    (void)home_held; (void)pl_boot; (void)ks_boot; (void)ks_boot_late;
+#else
     pl_boot(home_held);                         /* the outside plugins in flash (fm1_plugins.c): before the song, which may name them */
     {   /* the last saved song, unless the boot before failed: a fault (kdiag.prev_why 1), a watchdog reset (p3_rst bit 2), or a boot
          * that never got healthy (guard.failed). Before the audio starts, which then reads the song (k_audio_sync). */
         int clean = !guard.failed && !(kdiag.reset & 4u) && kdiag.prev_why != 1u;
         ks_boot(clean, home_held);
     }
+#endif
 #if KREISEL_FM1_AUDIO
     KSTAGE(KS_AUDIO);
     if (audio_enabled) {
@@ -1356,7 +1395,9 @@ static void app_main(void)
             guard.pending = 0;
             guard.failed = 0;
             KSTAGE(KS_HEALTHY);
+#ifndef BC_CHORDS
             ks_boot_late();                     /* (a boot that skipped the store: it now) */
+#endif
         }
         poll_input(now);
 #ifdef FM1_BOARD_EXTRAS
@@ -1367,6 +1408,12 @@ static void app_main(void)
         midi_service();
         cdc_task();                             /* the USB serial console */
         k_tick(&app, now);
+#ifdef BC_CHORDS
+        bc_tick(&bc, now);
+        bc_apply_sound(&bc, &app);
+        bc.battery = app.battery; bc.charging = app.charging;
+        if (bc.dirty) input_seen = 1;
+#endif
 #if KREISEL_FM1_AUDIO
         if (audio_enabled && audio_on) {
             int playhead;
@@ -1381,6 +1428,14 @@ static void app_main(void)
             k_audio_clock_tick(&audio, k_clock_take(&app));   /* (after the sync: a Start has set it up) */
             while (k_take_note(&app, &ne))
                 k_audio_note(&audio, ne.track, ne.note, ne.vel, ne.vel > 0);
+#ifdef BC_CHORDS
+            {   static BcNote out[64];              /* the practice's notes: to the sound here, over USB MIDI after the lock */
+                uint32_t k, n = 0;
+                while (n < 64u && bc_take_note(&bc, &out[n])) { k_audio_note(&audio, out[n].track, out[n].note, out[n].vel, out[n].vel > 0); n++; }
+                fm1_irq_unmask(FM1_IRQ_ALNK0);
+                for (k = 0; k < n; k++) k_io_note_out(out[k].track, out[k].note, out[k].vel);
+                fm1_irq_mask(FM1_IRQ_ALNK0); }
+#endif
             playhead = audio.current_step;
             k_audio_song_follow(&audio, &app);   /* (a song: its scene and patterns; stopped at its end) */
             {   static uint32_t arp_seen[K_TRACKS];   /* the arp's notes to the screen (the ARP page, its keys lit) */
@@ -1404,6 +1459,10 @@ static void app_main(void)
             KNoteEv ne;
             while (k_take_note(&app, &ne))
                 if (!ne.vel) k_audio_note(&audio, ne.track, ne.note, 0, 0);
+#ifdef BC_CHORDS
+            {   BcNote n;
+                while (bc_take_note(&bc, &n)) { if (!n.vel) k_audio_note(&audio, n.track, n.note, 0, 0); k_io_note_out(n.track, n.note, n.vel); } }
+#endif
         }
 #endif
         if (now - last_led >= 20u) {
@@ -1423,6 +1482,10 @@ static void app_main(void)
             diag_send();
         }
 #endif
+#ifdef BC_CHORDS
+        {   const uint32_t due = bc_due(&bc);     /* a note is about to come: the picture waits, not the note */
+            if (due < 30u) continue; }
+#endif
         if (input_seen || app.playing || now - last_draw >= (slow_anim ? 100u : 250u)) {   /* (slow_anim: the row in hand breathing) */
             input_seen = 0;
             last_draw = now;
@@ -1436,7 +1499,13 @@ static void app_main(void)
                     k_set_out_peak(&app, (int)(pl > 32767u ? 32767u : pl), (int)(pr > 32767u ? 32767u : pr), now);
                     k_audio_take_peaks(&audio, &app, now, 0); }   /* (the tracks' meters: the header's has its own, above) */
 #endif
+#ifdef BC_CHORDS
+                bc.dirty = 0; (void)cursor;
+                bc_draw(&bc, (GCanvas *)ui_draw_canvas(), now);
+                busy = 0;
+#else
                 busy = (uint32_t)ui_draw(&app, &cursor, now);
+#endif
                 fm1_mark(5);
                 lcd_present(ui_draw_canvas());
                 fm1_mark(6);

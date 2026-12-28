@@ -23,7 +23,7 @@ BOARD="${KREISEL_BOARD:-fm1}"
 # the board: its include paths (a board's own headers ahead of the chip's), its target, its package's identity
 case "$BOARD" in
 fm1)
-    OUT=build/fm1
+    OUT=build/fm1${BC_CHORDS:+_chords}           # (BC_CHORDS=1: the chord practice, fm1-custom/chords)
     BINC="-I$BSP/chip -I$BSP/boards/fm1"
     LINC="-I$BSP/chip -I$BSP/boards/fm1"
     PRODUCT=FM-1_1300
@@ -72,6 +72,8 @@ cc() { run pi32v2/bin/clang -target pi32v2 "$@"; }
 "$PY" tools/gen_icons.py "$OUT/gen/ui_icons.h" >/dev/null
 "$PY" third_party/pendel-dsp/gen_tables.py "$OUT/gen/pd_tables.h" --fs 44100 >/dev/null
 
+if [ -n "$BC_CHORDS" ]; then "$PY" fm1-custom/chords/gen_font.py fm1-custom/chords/chords.c "$OUT/gen/bc_font.h"; fi
+
 # 2. the update loader (the BSP's, unchanged): RAM image -> ota.bin
 CFLAGS="-Os -ffunction-sections -fno-builtin -Wall -Wno-unused-function"
 cc -c "$BSP/loader/crt0_ldr.S" -o "$OUT/loader/crt0_ldr.o"
@@ -86,7 +88,7 @@ MCPU=""
 # snprintf as newlib's integer-only sniprintf: nothing here prints a float, and the float one pulled svfprintf, dtoa and mprec
 # in (~9.6 KB of the app; 2026-11-21)
 NOFLOATPRINTF="-Dsnprintf=sniprintf -Dvsnprintf=vsniprintf"
-APPFLAGS="$CFLAGS $NOFLOATPRINTF $MCPU -isystem $INC -Isrc -Isrc/ui -Ithird_party/pendel-dsp -I$OUT/gen -DKREISEL_FM1_AUDIO=${KREISEL_FM1_AUDIO:-1} -DKREISEL_FM1_BOOTCHECK=${KREISEL_FM1_BOOTCHECK:-1} ${KREISEL_FM1_USB_HOST:+-DKREISEL_FM1_USB_HOST=1} ${KREISEL_PLUG_LIST:+-DK_WITH_PLUG_LIST=1} $("$PY" -I tools/kbuild.py "$BOARD" defines)"   # (the settings: platforms/targets/fm1.toml, smk37.toml)
+APPFLAGS="$CFLAGS $NOFLOATPRINTF $MCPU -isystem $INC -Isrc -Isrc/ui -Ithird_party/pendel-dsp -I$OUT/gen -DKREISEL_FM1_AUDIO=${KREISEL_FM1_AUDIO:-1} -DKREISEL_FM1_BOOTCHECK=${KREISEL_FM1_BOOTCHECK:-1} ${KREISEL_FM1_USB_HOST:+-DKREISEL_FM1_USB_HOST=1} ${KREISEL_PLUG_LIST:+-DK_WITH_PLUG_LIST=1} ${BC_CHORDS:+-DBC_CHORDS=1 -Ifm1-custom/chords} $("$PY" -I tools/kbuild.py "$BOARD" defines)"   # (the settings: platforms/targets/fm1.toml, smk37.toml)
 OBJS=""
 for f in $("$PY" -I tools/kbuild.py "$BOARD" sources); do
     o="$OUT/obj/$(basename "$f" .c).o"
@@ -102,6 +104,7 @@ if [ "$BOARD" = fm1 ]; then   # the official plugins built in (fm1_official.c)
     cc $APPFLAGS -Isdk -c platforms/fm1hw/fm1_official.c -o "$OUT/obj/fm1_official.o"
     OBJS="$OBJS $OUT/obj/fm1_official.o"
 fi
+if [ -n "$BC_CHORDS" ]; then cc $APPFLAGS -c fm1-custom/chords/chords.c -o "$OUT/obj/chords.o"; OBJS="$OBJS $OUT/obj/chords.o"; fi
 cc -c "$BSP/chip/crt0.S" -o "$OUT/obj/crt0.o"
 cc -c "$BSP/chip/fm1_vec.S" -o "$OUT/obj/vec.o"
 cc -c "$BSP/chip/fm1_isr.S" -o "$OUT/obj/isr.o"
